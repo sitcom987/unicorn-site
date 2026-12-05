@@ -76,3 +76,105 @@ const ticketObserver = new IntersectionObserver((entries) => {
 
 ticketObserver.observe(ticketSection);
 stickyCTA.style.transition = 'opacity 0.3s';
+
+// ---------------------------------------------------------------------------
+// Google Event structured data (JSON-LD)
+// Built automatically from what is already on the page (title, date, time,
+// venue, tickets, guests), so new event pages get it with no extra work.
+// Google reads it to show the event as a rich result in Search.
+// ---------------------------------------------------------------------------
+(function addEventStructuredData() {
+  if (document.querySelector('script[type="application/ld+json"]')) return; // page has its own
+  if (document.querySelector('meta[name="robots"][content*="noindex"]')) return; // templates
+
+  const text = (sel, root = document) => {
+    const el = root.querySelector(sel);
+    return el ? el.textContent.replace(/\s+/g, ' ').trim() : '';
+  };
+  const detail = (label) => {
+    const item = [...document.querySelectorAll('.event-detail-item')]
+      .find(el => text('.detail-label', el) === label);
+    return item ? text('.detail-value', item) : '';
+  };
+
+  // Date: from the URL (/2026/11-29.html), else from the "Dátum" field
+  let y, m, d;
+  const fromPath = location.pathname.match(/\/(\d{4})\/(\d{2})-(\d{2})/);
+  if (fromPath) {
+    [y, m, d] = fromPath.slice(1).map(Number);
+  } else {
+    const months = ['január','február','március','április','május','június','július',
+                    'augusztus','szeptember','október','november','december'];
+    const dm = detail('Dátum').toLowerCase().match(/([a-záéíóöőúüű]+)\s+(\d{1,2}),?\s+(\d{4})/);
+    if (!dm || months.indexOf(dm[1]) < 0) return;
+    [y, m, d] = [Number(dm[3]), months.indexOf(dm[1]) + 1, Number(dm[2])];
+  }
+
+  // Budapest time zone: +02:00 from the last Sunday of March to the last Sunday of October
+  const lastSunday = (month) => { const t = new Date(Date.UTC(y, month, 0)); return t.getUTCDate() - t.getUTCDay(); };
+  const summer = (m > 3 && m < 10) || (m === 3 && d >= lastSunday(3)) || (m === 10 && d < lastSunday(10));
+  const tz = summer ? '+02:00' : '+01:00';
+  const pad = (n) => String(n).padStart(2, '0');
+  const day = `${y}-${pad(m)}-${pad(d)}`;
+  const times = detail('Idő').match(/(\d{1,2}):(\d{2})/g) || [];
+  const at = (t) => t ? `${day}T${t.padStart(5, '0')}:00${tz}` : day;
+
+  const pageUrl = location.origin + location.pathname;
+  const book = detail('A hónap könyve');
+  const subtitle = text('.event-subtitle');
+  const ogImage = document.querySelector('meta[property="og:image"]');
+  const organizer = { '@type': 'Organization', name: 'Unicorn Book Club', url: 'https://unicornbookclub.hu/' };
+
+  const offers = [...document.querySelectorAll('.event-ticket-card')].map(card => {
+    const price = text('.ticket-price', card).replace(/[^\d]/g, '');
+    if (!price) return null;
+    const buy = [...card.querySelectorAll('a[href]')].find(a => /stripe\.com/.test(a.href));
+    return {
+      '@type': 'Offer',
+      name: text('.ticket-name', card),
+      price,
+      priceCurrency: 'HUF',
+      url: buy ? buy.href : pageUrl + '#tickets',
+      availability: card.classList.contains('is-sold-out')
+        ? 'https://schema.org/SoldOut' : 'https://schema.org/InStock'
+    };
+  }).filter(Boolean);
+
+  const performers = [...document.querySelectorAll('.host-card')]
+    .filter(card => !/alapítója/i.test(text('.host-role', card)))
+    .map(card => ({ '@type': 'Person', name: text('.host-name', card) }))
+    .filter(p => p.name);
+
+  const data = {
+    '@context': 'https://schema.org',
+    '@type': 'Event',
+    name: text('.event-main-title') || document.title,
+    description: [subtitle, book && `A hónap könyve: ${book}`].filter(Boolean).join(' – ')
+      || (document.querySelector('meta[name="description"]') || {}).content,
+    startDate: at(times[0]),
+    endDate: at(times[1] || times[0]),
+    eventStatus: 'https://schema.org/EventScheduled',
+    eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
+    location: {
+      '@type': 'Place',
+      name: text('.venue-name') || detail('Helyszín'),
+      address: {
+        '@type': 'PostalAddress',
+        streetAddress: text('.venue-address').replace(/^Budapest,\s*/, ''),
+        addressLocality: 'Budapest',
+        addressCountry: 'HU'
+      }
+    },
+    image: ogImage ? [ogImage.content] : undefined,
+    url: pageUrl,
+    inLanguage: 'hu',
+    organizer
+  };
+  if (offers.length) data.offers = offers;
+  if (performers.length) data.performer = performers;
+
+  const s = document.createElement('script');
+  s.type = 'application/ld+json';
+  s.textContent = JSON.stringify(data);
+  document.head.appendChild(s);
+})();
